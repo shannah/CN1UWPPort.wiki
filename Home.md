@@ -1,0 +1,1 @@
+[Test link](iostextediting://foobarfoo)
