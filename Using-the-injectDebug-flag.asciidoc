@@ -1,0 +1,140 @@
+In very rare cases, you may need to debug the Java sources of either your application, Codename One, or the JDK itself from inside visual studio.  This is difficult since the Visual Studio solution only includes these as .dll files.  In order to provide a little bit more light on the control flow, we added an "injectDebug" flag that injects calls to a "tracer" method for each line of source in the java source files.  Your tracer method would be defined inside the UWP project so that you can debug it.
+
+NOTE: In order to inject your tracer method into the OpenJDK sources, you'll need to compile IKVM from source enabling this flag.
+
+== Step 1: Building IKVM with injectDebug enabled
+
+Use the "get-ikvm" ANT target to make sure you have the IKVM sources.
+
+[source, bash]
+----
+$ ant get-ikvm
+----
+
+Then open the `ikvm-uwp/ikvm-winrt-v3/openjdk/openjdk.build` file in a text editor and find the section that looks like this:
+
+[source,xml]
+----
+        <exec program="java"  useruntimeengine="false">
+          <arg value="-jar"/>
+          <arg value="../IKVMClassPreprocessor/bin/IKVMClassPreprocessor.jar"/>
+          <!--<arg value="-DinjectDebug=true"/>-->
+          <arg dir="."/>
+          <arg dir="../classpath"/>
+          <arg dir="${OpenJDK.dir}"/>
+        </exec>
+----
+
+Uncomment the line:
+
+[source,xml]
+----
+<!--<arg value="-DinjectDebug=true"/>-->
+----
+
+So that it becomes:
+
+[source,xml]
+----
+<arg value="-DinjectDebug=true"/>
+----
+
+Finally, run the `compile-ikvm` target:
+
+[source,bash]
+----
+$ ant compile-ikvm
+----
+
+== Step 2: Building the Codename One Application
+
+After you have https://github.com/shannah/CN1UWPPort#installation-instructions[set up] your CN1 Netbeans project to build for UWP, you should add the following to the `codenameone_settings.properties` file of the project:
+
+----
+codename1.arg.uwp.injectDebug=true
+----
+
+Then you can https://github.com/shannah/CN1UWPPort#build-instructions[build the project], and the debugging will be enabled.
+
+== Step 3: Implementing your Tracer Method
+
+Inside the UWP Project, you'll find a sample implementation of a tracer commented out:
+
+[source,C#]
+----
+    // Uncomment this and modify the debug() method for pseudo-debugging in Visual studio.
+    // This only works if the project was built with the "windows.injectDebug" build hint.
+    
+    class IKVMDebugger : com.codename1.debug.Debugger
+    {
+        public static int len = 100;
+        public static int pos = 0;
+        public static string[] lastLocation = new string[len];
+        public static bool inDebugger;
+        public static bool activated;
+
+        public override void debug(string className, string methodName, int lineNum)
+        {
+            lock (this)
+            {
+                if (inDebugger) return;
+                try
+                {
+
+                    inDebugger = true;
+                    if (activated)
+                    {
+                        int stopHere = 1;
+                    }
+                    if ("monitorEnter".Equals(methodName))
+                    {
+                        int holdsLock = 1;
+                    }
+                    //Debug.WriteLine(java.lang.Thread.currentThread().getName());
+                    if ("EDT".Equals(java.lang.Thread.currentThread().getName()))
+                    {
+                        if (className.StartsWith("java/lang/Class") && lineNum > 3235 && lineNum < 3240)
+                        {
+                            activated = true;
+                        }
+                        //java.util.FoobarTest  testvar = new java.util.FoobarTest();
+                        //string testvar2 = testvar.getString();
+                        lastLocation[pos] = className + "." + methodName + ":" + lineNum;
+                        pos = (pos + 1) % len;
+                        lastLocation[pos] = null;
+                        //pos = (pos + 1) % len;
+                    }
+                    else if ("java/util/Properties".Equals(className) || "java/lang/Props".Equals(className) || "java/util/Hashtable".Equals(className))
+                    {
+                        int noop = 1;
+
+                    }
+                }
+                finally
+                {
+                    inDebugger = false;
+                }
+            }
+
+
+            //Debug.WriteLine("Hello "+className+" "+methodName+" "+lineNum);
+        }
+    }
+   
+----
+
+Uncomment this class.  And also uncomment the line further down that says:
+
+[source,c#]
+----
+com.codename1.debug.Debugger.setDebugger(new IKVMDebugger());
+----
+
+**So what does this do?**
+
+The `debug(string className, string methodName, int lineNum)` method will be called for every line of Java code in the project.  Importantly, this code is part of the UWP project source so you can add break points in this method.  You may need to be a bit clever about what to do in this method in order to narrow down your issues, but at least you can monitor the control flow of your app line-by-line if necessary.
+
+The example `debug()` method posted above keeps a static array of the last 100 lines of code executed.  This way you can step back in the code to see what led to your break points.  In this case I was trying to determine why the EDT was getting stuck, so I only logged code that was running on the EDT.
+
+NOTE:  I use a mutex to prevent debug() from being called within debug.  If you don't do this, you'll likely end up with an infinite recursion since any Java code you call from this method will itself call `debug()` for each line of code.
+
